@@ -408,7 +408,7 @@ fn begin_listener<E: Message>(
 //debug helper
 //maybe accelerate when training ?
 fn set_time_scale(mut time: ResMut<Time<Virtual>>) {
-    time.set_relative_speed(0.8);
+    time.set_relative_speed(0.01);
 }
 fn toggle_pause(mut time: ResMut<Time<Virtual>>, keys: Res<ButtonInput<KeyCode>>) {
     if keys.just_pressed(KeyCode::Space) {

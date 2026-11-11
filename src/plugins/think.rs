@@ -141,7 +141,7 @@ fn hyper_ui(mut contexts: EguiContexts) -> Result {
 
 fn get_action(
     mut commands: Commands,
-    mut birds: Query<(Entity, &Bird, &LastUpdatedReward)>,
+    mut birds: Query<(Entity, &Bird, &LastUpdatedReward), Changed<Transform>>,
     mut am_ressource: NonSendMut<AMRessource>,
 ) {
     let mut all_birds: Vec<_> = birds.iter_mut().collect();
@@ -286,7 +286,7 @@ fn create_action(
             reward += RewardPrizes::default().alive;
         }
 
-        let action = agent.infer_action();
+        agent.infer_action();
 
         commands.entity(*entity).insert(LastUpdatedReward(reward));
     }

@@ -111,7 +111,7 @@ impl Default for RewardPrizes {
             pipe_death: -1.1,
 
             pipe_cleared: 2.,
-            alive: 0.05,
+            alive: 0.1,
             jump_cost: 0.0,
         }
     }

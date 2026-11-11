@@ -265,7 +265,7 @@ impl FlappyGradientAgent {
     pub fn consume_action(&mut self) -> Action {
         // Pick up a result that finished since the last call.
         if let Some(action) = self.pending_action.borrow_mut().take() {
-            self.last_action = action;
+            return action;
         }
         web_sys::console::warn_1(&format!("agent_fail_action ").into());
         self.last_action
