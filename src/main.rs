@@ -63,11 +63,21 @@ async fn async_main() {
         )
         .configure_sets(
             FixedPostUpdate,
-            GameSets::Play.run_if(|m: Res<GamemodeRessource>| matches!(m.0, GameMode::Play { .. })),
+            (
+                GameSets::Play
+                    .run_if(|m: Res<GamemodeRessource>| matches!(m.0, GameMode::Play { .. })),
+                GameSets::AI,
+            )
+                .chain(),
         )
         .configure_sets(
             FixedLast,
-            GameSets::Play.run_if(|m: Res<GamemodeRessource>| matches!(m.0, GameMode::Play { .. })),
+            (
+                GameSets::Play
+                    .run_if(|m: Res<GamemodeRessource>| matches!(m.0, GameMode::Play { .. })),
+                GameSets::AI,
+            )
+                .chain(),
         )
         .add_systems(Startup, (startup, set_time_scale))
         .add_message::<BeginGame>()

@@ -23,15 +23,17 @@ impl AgentManager {
         }
     }
 
-    pub fn bind_agent(&mut self, key: u8, game_state: GameStateFeatures) {
+    pub fn bind_agent(&mut self, key: u8, game_state: Option<GameStateFeatures>) {
         let agent = self
             .inner
             .entry(key)
             .or_insert_with(|| Rc::new(RefCell::new(FlappyGradientAgent::new())));
-        agent
-            .borrow_mut()
-            .state
-            .set_state_features(Some(game_state));
+        if let Some(game_state) = game_state.clone().take() {
+            agent
+                .borrow_mut()
+                .state
+                .set_state_features(Some(game_state));
+        }
     }
 
     pub fn unbind_agent(&mut self, key: u8) {

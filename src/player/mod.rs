@@ -19,6 +19,9 @@ pub struct PipeDeath;
 #[derive(Debug, Component)]
 pub struct IndividualScore(pub u32);
 
+#[derive(Debug, Component)]
+pub struct LastUpdatedReward(pub f32);
+
 #[derive(Debug, Resource, Default)]
 pub struct Score(pub u32);
 

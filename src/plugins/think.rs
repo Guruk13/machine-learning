@@ -2,6 +2,7 @@ use super::pipes::*;
 use crate::ml::agent_utils::{Action, GameStateFeatures, RewardPrizes};
 use crate::ml::model::FlappyNet;
 use crate::ml::multiagent::AMRessource;
+use crate::player::LastUpdatedReward;
 use crate::player::{
     Bird, BirdJump, Dead, GameSets, IndividualScore, PipeBottom, PipeDeath, PipeTop, Player,
     Velocity,
@@ -24,6 +25,12 @@ use crate::ml::multiagent::AgentManager;
 impl Plugin for BrainPlugin {
     fn build(&self, app: &mut App) {
         app.configure_sets(
+            FixedPreUpdate,
+            GameSets::AI.run_if(|m: Res<GamemodeRessource>| {
+                matches!(m.0, GameMode::Train { .. } | GameMode::Demo { .. })
+            }),
+        );
+        app.configure_sets(
             FixedUpdate,
             GameSets::AI.run_if(|m: Res<GamemodeRessource>| {
                 matches!(m.0, GameMode::Train { .. } | GameMode::Demo { .. })
@@ -41,18 +48,20 @@ impl Plugin for BrainPlugin {
                 matches!(m.0, GameMode::Train { .. } | GameMode::Demo { .. })
             }),
         );
-
-        app.add_systems(FixedPreUpdate, ready_hardware::<ResetGamemode>);
-
-        app.add_systems(FixedUpdate, think.in_set(GameSets::AI));
+        app.add_systems(FixedPreUpdate, get_action.in_set(GameSets::AI));
+        app.add_systems(FixedFirst, ready_hardware::<ResetGamemode>);
 
         app.add_systems(
             FixedPostUpdate,
-            (run_forwards_and_optims.run_if(
-                no_birds_in_main_system
-                    .and_eager(no_switch::<ResetGamemode>)
-                    .and_eager(not_setup::<BeginGame>),
-            ),)
+            (
+                create_action,
+                (run_forwards_and_optims.run_if(
+                    no_birds_in_main_system
+                        .and_eager(no_switch::<ResetGamemode>)
+                        .and_eager(not_setup::<BeginGame>),
+                ),)
+                    .chain(),
+            )
                 .chain()
                 .in_set(GameSets::AI),
         );
@@ -130,8 +139,32 @@ fn hyper_ui(mut contexts: EguiContexts) -> Result {
 }
 // keep lr_idx in your state, e.g. let mut lr_idx: usize = 4;
 
+fn get_action(
+    mut commands: Commands,
+    mut birds: Query<(Entity, &Bird, &LastUpdatedReward)>,
+    mut am_ressource: NonSendMut<AMRessource>,
+) {
+    let mut all_birds: Vec<_> = birds.iter_mut().collect();
+    for (entity, bird, reward) in all_birds.iter_mut() {
+        am_ressource.agent_manager.bind_agent(bird.uid, None);
+        let mut agent = am_ressource.agent_manager.inner[&bird.uid].borrow_mut();
+
+        let action = agent.consume_action();
+        match action {
+            Action::DoNothing => {}
+            Action::Jump => {
+                commands.trigger(BirdJump(*entity));
+            }
+        }
+
+        agent.record_step(action, reward.0);
+
+        return;
+    }
+}
+
 //Think Bird.  what will you have after 500 years ?
-fn think(
+fn create_action(
     mut commands: Commands,
     mut birds: Query<
         (
@@ -201,7 +234,7 @@ fn think(
             remaining_top_x: nearest_top.remaining_x,
         };
         //get an agent , sync it with Bird's pov
-        am_ressource.agent_manager.bind_agent(bird.uid, state);
+        am_ressource.agent_manager.bind_agent(bird.uid, Some(state));
         let mut agent = am_ressource.agent_manager.inner[&bird.uid].borrow_mut();
 
         let mut reward: f32 = 0.0;
@@ -253,20 +286,9 @@ fn think(
             reward += RewardPrizes::default().alive;
         }
 
-        let action = agent.select_action();
+        let action = agent.infer_action();
 
-        match action {
-            Action::DoNothing => {}
-            Action::Jump => {
-                commands.trigger(BirdJump(*entity));
-            }
-        }
-
-        if action == Action::Jump {
-            reward += RewardPrizes::default().jump_cost;
-        }
-
-        agent.record_step(action, reward);
+        commands.entity(*entity).insert(LastUpdatedReward(reward));
     }
     //Gamestate has been processed , process bird's agent  stats
     let birds_dead: Vec<_> = all_birds

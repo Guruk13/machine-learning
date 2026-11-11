@@ -227,11 +227,10 @@ impl FlappyGradientAgent {
     /// Returns the most recently completed inference result (may lag a
     /// frame or two behind `state`), and opportunistically kicks off a new
     /// GPU inference in the background if one isn't already running.
-    pub fn select_action(&mut self) -> Action {
+    pub fn infer_action(&mut self) {
         // Pick up a result that finished since the last call.
-        if let Some(action) = self.pending_action.borrow_mut().take() {
-            //    web_sys::console::log_1(&format!("{:?}", action).into());
-            self.last_action = action;
+        if let Some(_) = self.pending_action.borrow_mut().take() {
+            return;
         }
 
         // Kick off the next inference if nothing is already in flight.
@@ -262,7 +261,13 @@ impl FlappyGradientAgent {
                 *action_inflight.borrow_mut() = false;
             });
         }
-
+    }
+    pub fn consume_action(&mut self) -> Action {
+        // Pick up a result that finished since the last call.
+        if let Some(action) = self.pending_action.borrow_mut().take() {
+            self.last_action = action;
+        }
+        web_sys::console::warn_1(&format!("agent_fail_action ").into());
         self.last_action
     }
 
