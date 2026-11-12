@@ -4,8 +4,8 @@ use crate::ml::model::FlappyNet;
 use crate::ml::multiagent::AMRessource;
 use crate::player::LastUpdatedReward;
 use crate::player::{
-    Bird, BirdJump, Dead, GameSets, IndividualScore, PipeBottom, PipeDeath, PipeTop, Player,
-    Velocity,
+    Bird, BirdJump, Dead, GameSets, HasAction, IndividualScore, PipeBottom, PipeDeath, PipeTop,
+    Player, Velocity,
 };
 use crate::{BeginGame, EndGame, GameMode, GamemodeRessource};
 use crate::{ReplacementState, ResetGamemode};
@@ -48,7 +48,10 @@ impl Plugin for BrainPlugin {
                 matches!(m.0, GameMode::Train { .. } | GameMode::Demo { .. })
             }),
         );
-        app.add_systems(FixedPreUpdate, get_action.in_set(GameSets::AI));
+        app.add_systems(
+            FixedPreUpdate,
+            (get_action, despawn_deads).chain().in_set(GameSets::AI),
+        );
         app.add_systems(FixedFirst, ready_hardware::<ResetGamemode>);
 
         app.add_systems(
@@ -56,7 +59,7 @@ impl Plugin for BrainPlugin {
             (
                 create_action,
                 (run_forwards_and_optims.run_if(
-                    no_birds_in_main_system
+                    no_birds_ml
                         .and_eager(no_switch::<ResetGamemode>)
                         .and_eager(not_setup::<BeginGame>),
                 ),)
@@ -158,8 +161,7 @@ fn get_action(
         }
 
         agent.record_step(action, reward.0);
-
-        return;
+        commands.entity(*entity).remove::<LastUpdatedReward>();
     }
 }
 
@@ -176,6 +178,7 @@ fn create_action(
             Has<Dead>,
             Has<PipeDeath>,
             Ref<IndividualScore>,
+            Has<HasAction>,
         ),
         (With<Bird>, Without<Player>, Changed<Transform>),
     >,
@@ -183,11 +186,25 @@ fn create_action(
     pipe_tops: Query<(&GlobalTransform, &Aabb), With<PipeTop>>,
     pipe_bottoms: Query<(&GlobalTransform, &Aabb), With<PipeBottom>>,
     mut am_ressource: NonSendMut<AMRessource>,
+    mut time: ResMut<Time<Virtual>>,
 ) {
     let mut all_birds: Vec<_> = birds.iter_mut().collect();
-    for (entity, bird, transform, velocity, bird_aabb, dead, pipe_death, score) in
+    //Za warudo
+    time.pause();
+    let mut acc = 0;
+    for (entity, bird, transform, velocity, bird_aabb, dead, pipe_death, score, has_action) in
         all_birds.iter_mut()
     {
+        if !action_ready(bird.uid, &*am_ressource) {
+            continue;
+        }
+
+        if *has_action {
+            acc += 1;
+            continue;
+        }
+
+        commands.entity(*entity).insert(HasAction);
         let calculated_velocity = Vec2::new(PIPE_SPEED, velocity.0).to_angle();
         let bird_x = transform.translation.x;
         let bird_left_edge = bird_x + bird_aabb.half_extents.x;
@@ -290,16 +307,28 @@ fn create_action(
 
         commands.entity(*entity).insert(LastUpdatedReward(reward));
     }
-    //Gamestate has been processed , process bird's agent  stats
-    let birds_dead: Vec<_> = all_birds
-        .iter()
-        .filter(|(_, _, _, _, _, dead, pipe_death, _)| *dead || *pipe_death)
-        .collect();
+    if acc == all_birds.len() {
+        for (
+            entity,
+            bird,
+            _transform,
+            _velocity,
+            _bird_aabb,
+            dead,
+            pipe_death,
+            _score,
+            _has_action,
+        ) in all_birds.iter_mut()
+        {
+            commands.entity(*entity).remove::<HasAction>();
+            if *pipe_death || *dead {
+                am_ressource.agent_manager.inner[&bird.uid]
+                    .borrow_mut()
+                    .agent_finish_episode();
+            }
+        }
 
-    for bird in &birds_dead {
-        am_ressource.agent_manager.inner[&bird.1.uid]
-            .borrow_mut()
-            .agent_finish_episode();
+        time.unpause();
     }
 }
 
@@ -435,31 +464,42 @@ pub fn run_forwards_and_optims(
         }
     }
 }
-pub fn no_birds_in_main_system(alive: Query<&Bird>, am_ressource: NonSend<AMRessource>) -> bool {
+pub fn no_birds_ml(alive: Query<&Bird>, am_ressource: NonSend<AMRessource>) -> bool {
     if !alive.is_empty() {
         return false;
     }
+    let mut no_bird_in_flight = true;
+
+    for (id, _) in am_ressource.agent_manager.inner.iter() {
+        // no clone needed now
+        if !action_ready(*id, &am_ressource) {
+            // or &*am_ressource
+            no_bird_in_flight = false;
+            break;
+        }
+    }
+
+    return no_bird_in_flight;
+}
+
+pub fn action_ready(id: u8, am_ressource: &AMRessource) -> bool {
     let mut no_actions_in_flight = true;
 
-    for (_id, agent) in am_ressource.agent_manager.inner.iter() {
-        match agent.try_borrow() {
-            Ok(agent) => {
-                let inflight = *agent.action_inflight.borrow();
-                if inflight {
-                    no_actions_in_flight = false;
-                    break;
-                }
-            }
-            Err(_e) => {
-                //local task not finished
+    match am_ressource.agent_manager.inner[&id].try_borrow() {
+        Ok(agent) => {
+            let inflight = *agent.action_inflight.borrow();
+            if inflight {
                 no_actions_in_flight = false;
-                break;
             }
+        }
+        Err(_e) => {
+            no_actions_in_flight = false;
         }
     }
 
     return no_actions_in_flight;
 }
+
 fn no_switch<E: Message>(mut switch: MessageReader<E>) -> bool {
     if switch.read().count() > 0 {
         return false;
@@ -525,5 +565,14 @@ fn extract_pipe(
             } - bird_y,
             remaining_x: CANVAS_SIZE[0],
         },
+    }
+}
+
+fn despawn_deads(
+    mut commands: Commands,
+    birds: Query<(Entity), Or<(With<Dead>, With<PipeDeath>)>>,
+) {
+    for e in birds {
+        commands.entity(e).despawn();
     }
 }

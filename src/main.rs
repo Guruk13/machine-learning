@@ -108,8 +108,7 @@ async fn async_main() {
         .add_systems(
             FixedLast,
             ((
-                despawn_deads,
-                (no_bird).in_set(GameSets::Play),
+                (despawn_deads, (no_bird).chain()).in_set(GameSets::Play),
                 end_listener::<EndGame>,
             )
                 .chain(),),
@@ -272,7 +271,7 @@ pub fn no_bird(
     begin.write(BeginGame);
 }
 
-fn despawn_deads(
+pub fn despawn_deads(
     mut commands: Commands,
     birds: Query<(Entity), Or<(With<Dead>, With<PipeDeath>)>>,
 ) {
@@ -408,7 +407,7 @@ fn begin_listener<E: Message>(
 //debug helper
 //maybe accelerate when training ?
 fn set_time_scale(mut time: ResMut<Time<Virtual>>) {
-    time.set_relative_speed(0.01);
+    time.set_relative_speed(0.25);
 }
 fn toggle_pause(mut time: ResMut<Time<Virtual>>, keys: Res<ButtonInput<KeyCode>>) {
     if keys.just_pressed(KeyCode::Space) {
