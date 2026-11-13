@@ -149,10 +149,11 @@ fn get_action(
 ) {
     let mut all_birds: Vec<_> = birds.iter_mut().collect();
     for (entity, bird, reward) in all_birds.iter_mut() {
-        am_ressource.agent_manager.bind_agent(bird.uid, None);
         let mut agent = am_ressource.agent_manager.inner[&bird.uid].borrow_mut();
 
-        let action = agent.consume_action();
+        let Some(action) = agent.consume_action() else {
+            return;
+        };
         match action {
             Action::DoNothing => {}
             Action::Jump => {
@@ -190,146 +191,157 @@ fn create_action(
 ) {
     let mut all_birds: Vec<_> = birds.iter_mut().collect();
     //Za warudo
+    if all_birds.is_empty() {
+        return;
+    }
     time.pause();
-    let mut acc = 0;
-    for (entity, bird, transform, velocity, bird_aabb, dead, pipe_death, score, has_action) in
-        all_birds.iter_mut()
-    {
-        if !action_ready(bird.uid, &*am_ressource) {
-            continue;
-        }
 
-        if *has_action {
-            acc += 1;
-            continue;
-        }
-
-        commands.entity(*entity).insert(HasAction);
-        let calculated_velocity = Vec2::new(PIPE_SPEED, velocity.0).to_angle();
-        let bird_x = transform.translation.x;
-        let bird_left_edge = bird_x + bird_aabb.half_extents.x;
-        let bird_right_edge = bird_x - bird_aabb.half_extents.x; // left edge for filter
-        let mut tops_ahead: Vec<_> = pipe_tops
-            .iter()
-            .filter(|(t, aabb)| t.translation().x + aabb.half_extents.x > bird_right_edge)
-            .collect();
-        tops_ahead.sort_by(|a, b| {
-            a.0.translation()
-                .x
-                .partial_cmp(&b.0.translation().x)
-                .unwrap()
-        });
-        let mut bots_ahead: Vec<_> = pipe_bottoms
-            .iter()
-            .filter(|(t, aabb)| t.translation().x + aabb.half_extents.x > bird_right_edge)
-            .collect();
-        bots_ahead.sort_by(|a, b| {
-            a.0.translation()
-                .x
-                .partial_cmp(&b.0.translation().x)
-                .unwrap()
-        });
-
-        let nearest_top = extract_pipe(
-            tops_ahead.first().map(|x| x),
-            PipeKind::PipeTop,
-            transform.translation.y,
-            bird_left_edge,
-        );
-        let nearest_bot = extract_pipe(
-            bots_ahead.first().map(|x| x),
-            PipeKind::PipeBottom,
-            transform.translation.y,
-            bird_left_edge,
-        );
-
-        let state = GameStateFeatures {
-            bird_speed: calculated_velocity,
-            next_pipe_top_y: nearest_top.edge_y,
-            next_pipe_bottom_y: nearest_bot.edge_y,
-            remaining_bot_x: nearest_bot.remaining_x,
-            remaining_top_x: nearest_top.remaining_x,
-        };
-        //get an agent , sync it with Bird's pov
-        am_ressource.agent_manager.bind_agent(bird.uid, Some(state));
-        let mut agent = am_ressource.agent_manager.inner[&bird.uid].borrow_mut();
-
-        let mut reward: f32 = 0.0;
-        if *pipe_death {
-            reward += RewardPrizes::default()
-                .pipe_death
-                .powi(score.0 as i32)
-                .min(-5.);
-        }
-        if *dead {
-            reward += RewardPrizes::default().dying
-        }
-        let mut sieve = Sieve::new();
-        let mut primes: Vec<u64> = sieve.iter().take(10).collect();
-        primes.push(1);
-        let s = u64::from(score.0);
-
-        if score.is_changed() && !score.is_added() {
-            if primes.contains(&s) || s > *primes.last().unwrap() {
-                if agent.prime_score < agent.state.score {
-                    agent.prime_score = agent.state.score;
-                    //new prime , back it up !
-                    agent.prime_backed = false;
-                }
-                if score.0 % 5 == 0 && score.0 % 3 == 0 {
-                    agent.save_weights(format!("flappy_Mk{}-{}.bin", bird.uid, agent.state.score));
-                }
-            }
-
-            reward += RewardPrizes::default().pipe_cleared;
-            agent.state.score = score.0;
-        }
-
-        let in_zone = {
-            let lo = if nearest_bot.exists {
-                state.next_pipe_bottom_y
-            } else {
-                -CANVAS_SIZE.y / 2.0 * 0.25
-            };
-            let hi = if nearest_top.exists {
-                state.next_pipe_top_y
-            } else {
-                CANVAS_SIZE.y / 2.0 * 0.25
-            };
-            (lo..=hi).contains(&transform.translation.y)
-        };
-
-        if in_zone {
-            reward += RewardPrizes::default().alive;
-        }
-
-        agent.infer_action();
-
-        commands.entity(*entity).insert(LastUpdatedReward(reward));
-    }
-    if acc == all_birds.len() {
-        for (
-            entity,
-            bird,
-            _transform,
-            _velocity,
-            _bird_aabb,
-            dead,
-            pipe_death,
-            _score,
-            _has_action,
-        ) in all_birds.iter_mut()
+    loop {
+        let mut acc = 0;
+        for (entity, bird, transform, velocity, bird_aabb, dead, pipe_death, score, has_action) in
+            all_birds.iter_mut()
         {
-            commands.entity(*entity).remove::<HasAction>();
-            if *pipe_death || *dead {
-                am_ressource.agent_manager.inner[&bird.uid]
-                    .borrow_mut()
-                    .agent_finish_episode();
+            am_ressource.agent_manager.bind_agent(bird.uid, None);
+            if !action_ready(bird.uid, &*am_ressource) {
+                continue;
             }
+
+            if *has_action {
+                acc += 1;
+                continue;
+            }
+            acc += 1;
+            commands.entity(*entity).insert(HasAction);
+
+            let calculated_velocity = Vec2::new(PIPE_SPEED, velocity.0).to_angle();
+            let bird_x = transform.translation.x;
+            let bird_left_edge = bird_x + bird_aabb.half_extents.x;
+            let bird_right_edge = bird_x - bird_aabb.half_extents.x; // left edge for filter
+            let mut tops_ahead: Vec<_> = pipe_tops
+                .iter()
+                .filter(|(t, aabb)| t.translation().x + aabb.half_extents.x > bird_right_edge)
+                .collect();
+            tops_ahead.sort_by(|a, b| {
+                a.0.translation()
+                    .x
+                    .partial_cmp(&b.0.translation().x)
+                    .unwrap()
+            });
+            let mut bots_ahead: Vec<_> = pipe_bottoms
+                .iter()
+                .filter(|(t, aabb)| t.translation().x + aabb.half_extents.x > bird_right_edge)
+                .collect();
+            bots_ahead.sort_by(|a, b| {
+                a.0.translation()
+                    .x
+                    .partial_cmp(&b.0.translation().x)
+                    .unwrap()
+            });
+
+            let nearest_top = extract_pipe(
+                tops_ahead.first().map(|x| x),
+                PipeKind::PipeTop,
+                transform.translation.y,
+                bird_left_edge,
+            );
+            let nearest_bot = extract_pipe(
+                bots_ahead.first().map(|x| x),
+                PipeKind::PipeBottom,
+                transform.translation.y,
+                bird_left_edge,
+            );
+
+            let state = GameStateFeatures {
+                bird_speed: calculated_velocity,
+                next_pipe_top_y: nearest_top.edge_y,
+                next_pipe_bottom_y: nearest_bot.edge_y,
+                remaining_bot_x: nearest_bot.remaining_x,
+                remaining_top_x: nearest_top.remaining_x,
+            };
+            //get an agent , sync it with Bird's pov
+            let mut agent = am_ressource.agent_manager.inner[&bird.uid].borrow_mut();
+
+            let mut reward: f32 = 0.0;
+            if *pipe_death {
+                reward += RewardPrizes::default()
+                    .pipe_death
+                    .powi(score.0 as i32)
+                    .min(-5.);
+            }
+            if *dead {
+                reward += RewardPrizes::default().dying
+            }
+            let mut sieve = Sieve::new();
+            let mut primes: Vec<u64> = sieve.iter().take(10).collect();
+            primes.push(1);
+            let s = u64::from(score.0);
+
+            if score.is_changed() && !score.is_added() {
+                if primes.contains(&s) || s > *primes.last().unwrap() {
+                    if agent.prime_score < agent.state.score {
+                        agent.prime_score = agent.state.score;
+                        //new prime , back it up !
+                        agent.prime_backed = false;
+                    }
+                    if score.0 % 5 == 0 && score.0 % 3 == 0 {
+                        agent.save_weights(format!(
+                            "flappy_Mk{}-{}.bin",
+                            bird.uid, agent.state.score
+                        ));
+                    }
+                }
+
+                reward += RewardPrizes::default().pipe_cleared;
+                agent.state.score = score.0;
+            }
+
+            let in_zone = {
+                let lo = if nearest_bot.exists {
+                    state.next_pipe_bottom_y
+                } else {
+                    -CANVAS_SIZE.y / 2.0 * 0.25
+                };
+                let hi = if nearest_top.exists {
+                    state.next_pipe_top_y
+                } else {
+                    CANVAS_SIZE.y / 2.0 * 0.25
+                };
+                (lo..=hi).contains(&transform.translation.y)
+            };
+
+            if in_zone {
+                reward += RewardPrizes::default().alive;
+            }
+            agent.set_state(state);
+            agent.infer_action();
+
+            commands.entity(*entity).insert(LastUpdatedReward(reward));
         }
 
-        time.unpause();
+        if acc == all_birds.len() {
+            for (
+                entity,
+                bird,
+                _transform,
+                _velocity,
+                _bird_aabb,
+                dead,
+                pipe_death,
+                _score,
+                _has_action,
+            ) in all_birds.iter_mut()
+            {
+                commands.entity(*entity).remove::<HasAction>();
+                if *pipe_death || *dead {
+                    am_ressource.agent_manager.inner[&bird.uid]
+                        .borrow_mut()
+                        .agent_finish_episode();
+                }
+            }
+            break;
+        }
     }
+    time.unpause();
 }
 
 fn not_setup<E: Message>(mut begin: MessageReader<E>) -> bool {
@@ -568,10 +580,7 @@ fn extract_pipe(
     }
 }
 
-fn despawn_deads(
-    mut commands: Commands,
-    birds: Query<(Entity), Or<(With<Dead>, With<PipeDeath>)>>,
-) {
+fn despawn_deads(mut commands: Commands, birds: Query<Entity, Or<(With<Dead>, With<PipeDeath>)>>) {
     for e in birds {
         commands.entity(e).despawn();
     }

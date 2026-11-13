@@ -1,5 +1,6 @@
 use super::agent_utils::{Action, AgentState, AgentStats, EpisodeStep};
 use super::OPTIMIZER_EPSILON;
+use crate::ml::agent_utils::GameStateFeatures;
 use crate::ml::multiagent::get_global_device;
 use crate::think::{get_gamma, get_lr};
 use burn::optim::ModuleOptimizer;
@@ -262,13 +263,13 @@ impl FlappyGradientAgent {
             });
         }
     }
-    pub fn consume_action(&mut self) -> Action {
+    pub fn consume_action(&mut self) -> Option<Action> {
         // Pick up a result that finished since the last call.
         if let Some(action) = self.pending_action.borrow_mut().take() {
-            return action;
+            return Some(action);
         }
-        web_sys::console::warn_1(&format!("agent_fail_action ").into());
-        self.last_action
+
+        return None;
     }
 
     // ── episode bookkeeping (unchanged, purely CPU-side) ─────────────────────
@@ -391,6 +392,9 @@ impl FlappyGradientAgent {
     }
     pub fn get_model(&self) -> Rc<RefCell<FlappyNet>> {
         self.flappy.clone()
+    }
+    pub fn set_state(&mut self, state: GameStateFeatures) {
+        self.state.current_gamestate = Some(state);
     }
 }
 

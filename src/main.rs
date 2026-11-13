@@ -271,7 +271,7 @@ pub fn no_bird(
     begin.write(BeginGame);
 }
 
-pub fn despawn_deads(
+fn despawn_deads(
     mut commands: Commands,
     birds: Query<(Entity), Or<(With<Dead>, With<PipeDeath>)>>,
 ) {
