@@ -1,13 +1,11 @@
 use super::agent_utils::GameStateFeatures;
 use super::model::FlappyGradientAgent;
-use crate::ReplacementState;
 use bevy::ecs::prelude::Resource;
 use burn::tensor::Device;
 use std::collections::HashMap;
 use std::sync::OnceLock;
-use std::{cell::RefCell, rc::Rc};
 pub struct AgentManager {
-    pub inner: HashMap<u8, Rc<RefCell<FlappyGradientAgent>>>,
+    pub inner: HashMap<u8, FlappyGradientAgent>,
 }
 
 impl Default for AgentManager {
@@ -23,17 +21,13 @@ impl AgentManager {
         }
     }
 
-    pub fn bind_agent(&mut self, key: u8, game_state: Option<GameStateFeatures>) {
+    pub fn bind_agent(&mut self, key: u8) -> &mut FlappyGradientAgent {
         let agent = self
             .inner
             .entry(key)
-            .or_insert_with(|| Rc::new(RefCell::new(FlappyGradientAgent::new())));
-        if let Some(game_state) = game_state.clone().take() {
-            agent
-                .borrow_mut()
-                .state
-                .set_state_features(Some(game_state));
-        }
+            .or_insert_with(|| FlappyGradientAgent::new());
+
+        agent
     }
 
     pub fn unbind_agent(&mut self, key: u8) {
@@ -44,9 +38,7 @@ impl AgentManager {
 #[derive(Resource)]
 pub struct AMRessource {
     pub agent_manager: AgentManager,
-    pub replacement: Rc<RefCell<ReplacementState>>,
 }
-// conendrum : amrressource holds refcells , very sensitive on single threaded env. app is built on wasm so always single thread
 unsafe impl Send for AMRessource {}
 unsafe impl Sync for AMRessource {}
 

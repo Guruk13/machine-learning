@@ -8,13 +8,6 @@ pub mod staticdevice;
 
 pub use plugins::*;
 
-#[derive(Debug, Clone)]
-pub enum ReplacementState {
-    Idle,
-    Descending,
-    Replacing,
-    Ready,
-}
 #[derive(Debug, Clone, Copy, Reflect, PartialEq)]
 pub enum GameMode {
     Train { birdnumber: u8, opacity: f32 },

@@ -15,8 +15,6 @@ pub struct Player;
 pub struct Dead;
 #[derive(Debug, Component)]
 pub struct PipeDeath;
-#[derive(Debug, Component)]
-pub struct HasAction;
 
 #[derive(Debug, Component)]
 pub struct IndividualScore(pub u32);

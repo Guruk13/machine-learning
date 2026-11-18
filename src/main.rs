@@ -5,7 +5,11 @@ use crate::ml::multiagent::AgentManager;
 use crate::player::Pipe;
 use crate::player::*;
 use crate::{BeginGame, EndGame, ResetGamemode, SwitchGamemode};
+use bevy::app::MainScheduleOrder;
+use bevy::app::PluginsState;
 use bevy::color::Color;
+use bevy::ecs::schedule::ScheduleLabel;
+use bevy::prelude::*;
 use bevy::prelude::*;
 use bevy::{
     asset::AssetMetaCheck,
@@ -33,6 +37,8 @@ fn main() {
     // sync main — just kicks off the async work and doesn't wait for it
     wasm_bindgen_futures::spawn_local(async_main());
 }
+
+//wasm bindgen start ?
 async fn async_main() {
     let device = Device::wgpu_options()
         .init_async()
@@ -41,82 +47,147 @@ async fn async_main() {
         .autodiff();
     set_global_device(device);
 
-    App::new()
-        .add_plugins(DefaultPlugins.set(AssetPlugin {
-            meta_check: AssetMetaCheck::Never,
-            ..default()
-        }))
-        .add_plugins((
-            PipePlugin,
-            BrainPlugin,
-            Material2dPlugin::<BackgroundMaterial>::default(),
-        ))
-        .insert_resource(GamemodeRessource(GameMode::train()))
-        .init_resource::<Score>()
-        .configure_sets(
-            FixedUpdate,
+    let mut app = App::new();
+
+    app.add_plugins(DefaultPlugins.set(AssetPlugin {
+        meta_check: AssetMetaCheck::Never,
+        ..default()
+    }))
+    .add_plugins((
+        PipePlugin,
+        BrainPlugin,
+        Material2dPlugin::<BackgroundMaterial>::default(),
+    ))
+    .insert_resource(GamemodeRessource(GameMode::train()))
+    .init_resource::<Score>()
+    .configure_sets(
+        FixedUpdate,
+        GameSets::Play.run_if(|m: Res<GamemodeRessource>| matches!(m.0, GameMode::Play { .. })),
+    )
+    .configure_sets(
+        Update,
+        GameSets::Play.run_if(|m: Res<GamemodeRessource>| matches!(m.0, GameMode::Play { .. })),
+    )
+    .configure_sets(
+        FixedPostUpdate,
+        (
             GameSets::Play.run_if(|m: Res<GamemodeRessource>| matches!(m.0, GameMode::Play { .. })),
+            GameSets::AI,
         )
-        .configure_sets(
-            Update,
+            .chain(),
+    )
+    .configure_sets(
+        FixedLast,
+        (
             GameSets::Play.run_if(|m: Res<GamemodeRessource>| matches!(m.0, GameMode::Play { .. })),
+            GameSets::AI,
         )
-        .configure_sets(
-            FixedPostUpdate,
-            (
-                GameSets::Play
-                    .run_if(|m: Res<GamemodeRessource>| matches!(m.0, GameMode::Play { .. })),
-                GameSets::AI,
-            )
-                .chain(),
+            .chain(),
+    )
+    .add_systems(Startup, (startup, set_time_scale))
+    .add_message::<BeginGame>()
+    .add_message::<EndGame>()
+    .add_message::<SwitchGamemode>()
+    .add_message::<ResetGamemode>()
+    .add_systems(
+        FixedFirst,
+        (
+            //switch_gamemode,
+            begin_listener::<BeginGame>,
         )
-        .configure_sets(
-            FixedLast,
-            (
-                GameSets::Play
-                    .run_if(|m: Res<GamemodeRessource>| matches!(m.0, GameMode::Play { .. })),
-                GameSets::AI,
-            )
-                .chain(),
+            .chain(),
+    )
+    .add_systems(
+        Update,
+        (
+            enforce_bird_direction,
+            toggle_pause,
+            controls.in_set(GameSets::Play),
+        ),
+    )
+    .add_systems(
+        FixedUpdate,
+        (gravity, check_in_bounds, check_collisions).in_set(GameSets::Game),
+    )
+    .add_systems(
+        PostUpdate,
+        (
+            despawn_deads,
+            no_bird.in_set(GameSets::Play).chain(),
+            end_listener::<SwitchGamemode>,
+            end_listener::<EndGame>,
         )
-        .add_systems(Startup, (startup, set_time_scale))
-        .add_message::<BeginGame>()
-        .add_message::<EndGame>()
-        .add_message::<SwitchGamemode>()
-        .add_message::<ResetGamemode>()
-        .add_systems(
-            FixedFirst,
-            (
-                //switch_gamemode,
-                end_listener::<SwitchGamemode>,
-                begin_listener::<BeginGame>,
-            )
-                .chain(),
-        )
-        .add_systems(
-            Update,
-            (
-                enforce_bird_direction,
-                toggle_pause,
-                controls.in_set(GameSets::Play),
-            ),
-        )
-        .add_systems(
-            FixedUpdate,
-            (gravity, check_in_bounds, check_collisions).in_set(GameSets::Game),
-        )
-        .add_systems(
-            FixedLast,
-            ((
-                (despawn_deads, (no_bird).chain()).in_set(GameSets::Play),
-                end_listener::<EndGame>,
-            )
-                .chain(),),
-        )
-        // this should be a message , but i need to finish this project
-        .add_observer(on_bird_jump)
-        .insert_resource(EguiGlobalSettings::default())
-        .run();
+            .chain(),
+    )
+    // this should be a message , but i need to finish this project
+    .add_observer(on_bird_jump)
+    .insert_resource(EguiGlobalSettings::default());
+
+    // ========== SETUP (once) ==========
+    // Default runner spins here; we yield instead so the browser can't be frozen.
+    if app.plugins_state() != PluginsState::Cleaned {
+        while app.plugins_state() == PluginsState::Adding {
+            next_tick().await;
+        }
+        app.finish();
+        app.cleanup();
+    }
+
+    // Cut Main into: startup | set1 | set2 | (Main keeps set3)
+    let (startup, set1, set2) = {
+        let mut order = app.world_mut().resource_mut::<MainScheduleOrder>();
+
+        let startup = std::mem::take(&mut order.startup_labels);
+
+        let u = order
+            .labels
+            .iter()
+            .position(|l| *l == Update.intern())
+            .unwrap();
+        let mut rest = order.labels.split_off(u);
+        let set3 = rest.split_off(1);
+        let set2 = rest;
+        let set1 = std::mem::replace(&mut order.labels, set3);
+        (startup, set1, set2)
+    };
+
+    for label in &startup {
+        app.world_mut().run_schedule(*label);
+    }
+
+    //"Your loop is fine as plain ECS code, and run_schedule and app.update() work as intended. The problem is that it also stands in for the runner’s other jobs: creating the window, turning input into Bevy messages, and syncing Window with the real one. Nothing was running those, so bevy_egui looked up a window that didn’t exist."
+    loop {
+        // ---------- SET 1: First, PreUpdate, StateTransition, RunFixedMainLoop ----------
+        for label in &set1 {
+            app.world_mut().run_schedule(*label);
+        }
+
+        infer_actions(app.world_mut()).await;
+
+        // ---------- SET 2: Update ----------
+        for label in &set2 {
+            app.world_mut().run_schedule(*label);
+        }
+        action_consumption(app.world_mut()).await;
+
+        // ---------- SET 3: SpawnScene, PostUpdate, Last, then render ----------
+        app.update();
+
+        if app.should_exit().is_some() {
+            break;
+        }
+
+        next_tick().await; // browser gets control, same as the default's re-armed setTimeout
+    }
+}
+async fn next_tick() {
+    let promise = js_sys::Promise::new(&mut |resolve, _reject| {
+        web_sys::window()
+            .unwrap()
+            .set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 1)
+            .expect("Should register `setTimeout`.");
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
 }
 
 fn startup(

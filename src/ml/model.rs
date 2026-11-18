@@ -12,8 +12,6 @@ use burn::{
     tensor::{activation::sigmoid, Tensor},
 };
 //use burn::{BinBytesRecorder, FullPrecisionSettings, Recorder};
-use std::cell::RefCell;
-use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 // ─────────────────────────────────────────────
@@ -66,7 +64,7 @@ impl FlappyNet {
 // two gradient steps) from racing each other.
 #[wasm_bindgen]
 pub struct FlappyGradientAgent {
-    pub(crate) flappy: Rc<RefCell<FlappyNet>>,
+    pub(crate) flappy: FlappyNet,
     pub(crate) optimizer: ModuleOptimizer,
     pub(crate) device: Device,
     pub(crate) state: AgentState,
@@ -76,9 +74,7 @@ pub struct FlappyGradientAgent {
     pub(crate) prime_backed: bool,
 
     // background-inference bookkeeping
-    pending_action: Rc<RefCell<Option<Action>>>,
-    pub(crate) action_inflight: Rc<RefCell<bool>>,
-    last_action: Action,
+    pub(crate) pending_action: Option<Action>,
 }
 use burn::module::{ModuleMapper, ModuleVisitor, Param};
 use burn::tensor::TensorData;
@@ -112,7 +108,7 @@ impl ModuleMapper for Loader {
 impl FlappyGradientAgent {
     pub fn record_prime(&mut self) -> Option<FlappyNet> {
         if !self.prime_backed {
-            self.prime = Some(self.flappy.borrow().clone());
+            self.prime = Some(self.flappy.clone());
             self.prime_backed = true;
         }
         self.prime.clone()
@@ -125,20 +121,20 @@ impl FlappyGradientAgent {
 
         if self.prime_score <= chal_prime_score {
             if let Some(p) = prime {
-                *self.flappy.borrow_mut() = p;
+                self.flappy = p;
 
                 self.prime_score = chal_prime_score;
                 return;
             }
         }
         if let Some(p) = self.prime.clone() {
-            *self.flappy.borrow_mut() = p;
+            self.flappy = p;
             return;
         }
-        *self.flappy.borrow_mut() = FlappyNet::new();
+        self.flappy = FlappyNet::new();
     }
     pub fn save_weights(&self, filename: String) {
-        let model = self.flappy.borrow().clone();
+        let model = self.flappy.clone();
 
         wasm_bindgen_futures::spawn_local(async move {
             let mut collector = Collector { flat: Vec::new() };
@@ -170,15 +166,15 @@ impl FlappyGradientAgent {
             }
         });
     }
-    pub fn load_weights(&self, bytes: &[u8]) -> Result<(), JsValue> {
+    pub fn load_weights(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
         let all: Vec<Vec<f32>> =
             wincode::deserialize(bytes).map_err(|e| JsValue::from_str(&e.to_string()))?;
 
-        let model = self.flappy.borrow().clone();
+        let model = self.flappy.clone();
         let loaded = model.map(&mut Loader {
             data: all.into_iter(),
         });
-        *self.flappy.borrow_mut() = loaded;
+        self.flappy = loaded;
         Ok(())
     }
 }
@@ -189,15 +185,13 @@ impl FlappyGradientAgent {
     pub fn new() -> Self {
         let device = get_global_device();
         Self {
-            flappy: Rc::new(RefCell::new(FlappyNet::new())),
+            flappy: FlappyNet::new(),
             prime: None,
             device: device.clone(),
             optimizer: get_optimizer(),
             state: AgentState::new(),
             stats: AgentStats::new(None),
-            pending_action: Rc::new(RefCell::new(None)),
-            action_inflight: Rc::new(RefCell::new(false)),
-            last_action: Action::DoNothing,
+            pending_action: None,
             prime_score: 0,
             prime_backed: true,
         }
@@ -228,48 +222,23 @@ impl FlappyGradientAgent {
     /// Returns the most recently completed inference result (may lag a
     /// frame or two behind `state`), and opportunistically kicks off a new
     /// GPU inference in the background if one isn't already running.
-    pub fn infer_action(&mut self) {
-        // Pick up a result that finished since the last call.
-        if let Some(_) = self.pending_action.borrow_mut().take() {
-            return;
-        }
+    pub async fn infer_action(&mut self) {
+        let input = self.state_to_tensor();
+        let net = self.flappy.clone();
 
-        // Kick off the next inference if nothing is already in flight.
-        if !*self.action_inflight.borrow() {
-            *self.action_inflight.borrow_mut() = true;
+        let probs = net.forward(input, false); // [1, 1]
 
-            let input = self.state_to_tensor();
-            let net = self.flappy.borrow().clone();
-            let pending_action = self.pending_action.clone();
-            let action_inflight = self.action_inflight.clone();
+        let p_jump: f32 = probs
+            .slice([0..1, 0..1])
+            .into_scalar_async()
+            .await
+            .expect("failed to read p_jump scalar from tensor");
 
-            spawn_local(async move {
-                let probs = net.forward(input, false); // [1, 1]
-
-                let p_jump: f32 = probs
-                    .slice([0..1, 0..1])
-                    .into_scalar_async()
-                    .await
-                    .expect("failed to read p_jump scalar from tensor");
-
-                let action = if rand::random::<f32>() < p_jump {
-                    Action::Jump
-                } else {
-                    Action::DoNothing
-                };
-
-                *pending_action.borrow_mut() = Some(action);
-                *action_inflight.borrow_mut() = false;
-            });
-        }
-    }
-    pub fn consume_action(&mut self) -> Option<Action> {
-        // Pick up a result that finished since the last call.
-        if let Some(action) = self.pending_action.borrow_mut().take() {
-            return Some(action);
-        }
-
-        return None;
+        if rand::random::<f32>() < p_jump {
+            self.pending_action = Some(Action::Jump);
+        } else {
+            self.pending_action = Some(Action::DoNothing);
+        };
     }
 
     // ── episode bookkeeping (unchanged, purely CPU-side) ─────────────────────
@@ -330,7 +299,7 @@ impl FlappyGradientAgent {
         let action_idx: Vec<i64> = self.state.episode.iter().map(|s| s.action as i64).collect();
 
         // ── d. Forward pass ───────────────────────────────────────────────
-        let p = self.flappy.borrow().forward(states, true); // [n, 1]
+        let p = self.flappy.forward(states, true); // [n, 1]
         let p = p.clamp(1e-6, 1.0 - 1e-6); // avoid ln(0)
 
         let jumped: Vec<f32> = action_idx.iter().map(|&a| a as f32).collect();
@@ -363,14 +332,14 @@ impl FlappyGradientAgent {
 
         // ── f. Backprop + optimizer step ────────────────────────────────────
         let grads = loss.backward();
-        let net = self.flappy.borrow().clone();
+        let net = self.flappy.clone();
         let grads = GradientsParams::from_grads::<_>(grads, &net);
         // take an owned FlappyNet out (clones the net, not the Rc/RefCell)
 
         let updated = self.optimizer.step(get_lr(), net, grads);
 
         // write the new FlappyNet back into the same cell
-        *self.flappy.borrow_mut() = updated;
+        self.flappy = updated;
 
         // ── g. Clear episode buffer ──────────────────────────────────────
         self.state.episode.clear();
@@ -388,9 +357,9 @@ impl FlappyGradientAgent {
 impl FlappyGradientAgent {
     // Rust-only: no attribute, so wasm_bindgen never inspects it
     pub fn set_model(&mut self, net: FlappyNet) {
-        *self.flappy.borrow_mut() = net;
+        self.flappy = net;
     }
-    pub fn get_model(&self) -> Rc<RefCell<FlappyNet>> {
+    pub fn get_model(&self) -> FlappyNet {
         self.flappy.clone()
     }
     pub fn set_state(&mut self, state: GameStateFeatures) {
