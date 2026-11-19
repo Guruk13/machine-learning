@@ -122,64 +122,26 @@ async fn async_main() {
     // this should be a message , but i need to finish this project
     .add_observer(on_bird_jump)
     .insert_resource(EguiGlobalSettings::default());
+    app.add_systems(Infer, infer_system)
+        .add_systems(Consume, consume_system);
 
-    // ========== SETUP (once) ==========
-    // Default runner spins here; we yield instead so the browser can't be frozen.
-    if app.plugins_state() != PluginsState::Cleaned {
-        while app.plugins_state() == PluginsState::Adding {
-            next_tick().await;
-        }
-        app.finish();
-        app.cleanup();
-    }
-
-    // Cut Main into: startup | set1 | set2 | (Main keeps set3)
-    let (startup, set1, set2) = {
-        let mut order = app.world_mut().resource_mut::<MainScheduleOrder>();
-
-        let startup = std::mem::take(&mut order.startup_labels);
-
-        let u = order
-            .labels
-            .iter()
-            .position(|l| *l == Update.intern())
-            .unwrap();
-        let mut rest = order.labels.split_off(u);
-        let set3 = rest.split_off(1);
-        let set2 = rest;
-        let set1 = std::mem::replace(&mut order.labels, set3);
-        (startup, set1, set2)
-    };
-
-    for label in &startup {
-        app.world_mut().run_schedule(*label);
-    }
-
-    //"Your loop is fine as plain ECS code, and run_schedule and app.update() work as intended. The problem is that it also stands in for the runner’s other jobs: creating the window, turning input into Bevy messages, and syncing Window with the real one. Nothing was running those, so bevy_egui looked up a window that didn’t exist."
-    loop {
-        // ---------- SET 1: First, PreUpdate, StateTransition, RunFixedMainLoop ----------
-        for label in &set1 {
-            app.world_mut().run_schedule(*label);
-        }
-
-        infer_actions(app.world_mut()).await;
-
-        // ---------- SET 2: Update ----------
-        for label in &set2 {
-            app.world_mut().run_schedule(*label);
-        }
-        action_consumption(app.world_mut()).await;
-
-        // ---------- SET 3: SpawnScene, PostUpdate, Last, then render ----------
-        app.update();
-
-        if app.should_exit().is_some() {
-            break;
-        }
-
-        next_tick().await; // browser gets control, same as the default's re-armed setTimeout
-    }
+    let mut order = app.world_mut().resource_mut::<MainScheduleOrder>();
+    order.insert_after(RunFixedMainLoop, Infer); // after your set1, before Update
+    order.insert_after(Update, Consume); // after your set2
+    app.run();
 }
+fn infer_system(world: &mut World) {
+    futures::executor::block_on(infer_actions(world));
+}
+fn consume_system(world: &mut World) {
+    futures::executor::block_on(action_consumption(world));
+}
+
+#[derive(ScheduleLabel, Debug, Hash, PartialEq, Eq, Clone)]
+struct Infer;
+#[derive(ScheduleLabel, Debug, Hash, PartialEq, Eq, Clone)]
+struct Consume;
+
 async fn next_tick() {
     let promise = js_sys::Promise::new(&mut |resolve, _reject| {
         web_sys::window()

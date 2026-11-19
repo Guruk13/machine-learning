@@ -169,6 +169,7 @@ pub async fn infer_actions(world: &mut World) {
         match action {
             Action::DoNothing => {}
             Action::Jump => {
+                web_sys::console::error_1(&format!("jumped ").into());
                 world.trigger(BirdJump(entity));
             }
         }
