@@ -46,7 +46,7 @@ impl Plugin for BrainPlugin {
         );
         app.add_systems(FixedFirst, ready_hardware::<ResetGamemode>);
 
-        app.insert_non_send(AMRessource {
+        app.insert_resource(AMRessource {
             agent_manager: AgentManager::new(),
         });
 
@@ -91,10 +91,15 @@ pub async fn infer_actions(world: &mut World) {
     if birds.iter(world).next().is_none() {
         return;
     };
+
     //fn resource<'a, R>(&'a self) -> &'a R ressource lifetime inherited from world : decouple it
     let Some(mut am) = world.remove_resource::<AMRessource>() else {
+        web_sys::console::error_1(&format!("am none").into());
+
         return; // nothing was removed, nothing to restore
     };
+
+    web_sys::console::error_1(&format!("am ownership").into());
     for (entity, uid, translation, vel, half_extents) in all_birds {
         let calculated_velocity = Vec2::new(PIPE_SPEED, vel).to_angle();
         let bird_x = translation.x;
@@ -173,6 +178,7 @@ pub async fn infer_actions(world: &mut World) {
                 world.trigger(BirdJump(entity));
             }
         }
+        web_sys::console::error_1(&format!("reward").into());
         world.entity_mut(entity).insert(LastUpdatedReward(reward));
     }
     world.insert_resource(am);
@@ -422,8 +428,8 @@ fn ready_hardware<E: Message>(mut switch: MessageReader<E>, mut commands: Comman
     }
 
     commands.queue(|world: &mut World| {
-        world.remove_non_send::<AMRessource>();
-        world.insert_non_send(AMRessource {
+        world.remove_resource::<AMRessource>();
+        world.insert_resource(AMRessource {
             agent_manager: AgentManager::new(),
         });
     });

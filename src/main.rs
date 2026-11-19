@@ -91,11 +91,7 @@ async fn async_main() {
     .add_message::<ResetGamemode>()
     .add_systems(
         FixedFirst,
-        (
-            //switch_gamemode,
-            begin_listener::<BeginGame>,
-        )
-            .chain(),
+        (switch_gamemode, begin_listener::<BeginGame>).chain(),
     )
     .add_systems(
         Update,
@@ -141,16 +137,6 @@ fn consume_system(world: &mut World) {
 struct Infer;
 #[derive(ScheduleLabel, Debug, Hash, PartialEq, Eq, Clone)]
 struct Consume;
-
-async fn next_tick() {
-    let promise = js_sys::Promise::new(&mut |resolve, _reject| {
-        web_sys::window()
-            .unwrap()
-            .set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 1)
-            .expect("Should register `setTimeout`.");
-    });
-    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
-}
 
 fn startup(
     mut commands: Commands,
@@ -440,7 +426,7 @@ fn begin_listener<E: Message>(
 //debug helper
 //maybe accelerate when training ?
 fn set_time_scale(mut time: ResMut<Time<Virtual>>) {
-    time.set_relative_speed(0.25);
+    time.set_relative_speed(1.0);
 }
 fn toggle_pause(mut time: ResMut<Time<Virtual>>, keys: Res<ButtonInput<KeyCode>>) {
     if keys.just_pressed(KeyCode::Space) {
