@@ -8,6 +8,13 @@ pub mod staticdevice;
 
 pub use plugins::*;
 
+use bevy::ecs::schedule::ScheduleLabel;
+
+#[derive(ScheduleLabel, Debug, Hash, PartialEq, Eq, Clone)]
+pub struct Infer;
+#[derive(ScheduleLabel, Debug, Hash, PartialEq, Eq, Clone)]
+pub struct Consume;
+
 #[derive(Debug, Clone, Copy, Reflect, PartialEq)]
 pub enum GameMode {
     Train { birdnumber: u8, opacity: f32 },
@@ -18,7 +25,7 @@ pub enum GameMode {
 impl GameMode {
     pub fn train() -> Self {
         GameMode::Train {
-            birdnumber: 2,
+            birdnumber: 4,
             opacity: 70.0,
         }
     }

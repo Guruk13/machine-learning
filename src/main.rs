@@ -5,10 +5,10 @@ use crate::ml::multiagent::AgentManager;
 use crate::player::Pipe;
 use crate::player::*;
 use crate::{BeginGame, EndGame, ResetGamemode, SwitchGamemode};
-use bevy::app::MainScheduleOrder;
+use bevy::app::FixedMainScheduleOrder;
 use bevy::app::PluginsState;
+use bevy::app::RunFixedMainLoopSystems::AfterFixedMainLoop;
 use bevy::color::Color;
-use bevy::ecs::schedule::ScheduleLabel;
 use bevy::prelude::*;
 use bevy::prelude::*;
 use bevy::{
@@ -31,6 +31,7 @@ use std::rc::Rc;
 use std::time::Duration;
 use std::{cell::RefCell, collections::HashSet};
 
+use crate::{Consume, Infer};
 use bevy::image::{ImageSampler, ImageSamplerDescriptor};
 
 fn main() {
@@ -118,25 +119,12 @@ async fn async_main() {
     // this should be a message , but i need to finish this project
     .add_observer(on_bird_jump)
     .insert_resource(EguiGlobalSettings::default());
-    app.add_systems(Infer, infer_system)
-        .add_systems(Consume, consume_system);
 
-    let mut order = app.world_mut().resource_mut::<MainScheduleOrder>();
-    order.insert_after(RunFixedMainLoop, Infer); // after your set1, before Update
-    order.insert_after(Update, Consume); // after your set2
+    let mut order = app.world_mut().resource_mut::<FixedMainScheduleOrder>();
+    order.insert_before(FixedUpdate, Infer); // after your set1, before Update
+    order.insert_after(FixedUpdate, Consume); // after your set2
     app.run();
 }
-fn infer_system(world: &mut World) {
-    futures::executor::block_on(infer_actions(world));
-}
-fn consume_system(world: &mut World) {
-    futures::executor::block_on(action_consumption(world));
-}
-
-#[derive(ScheduleLabel, Debug, Hash, PartialEq, Eq, Clone)]
-struct Infer;
-#[derive(ScheduleLabel, Debug, Hash, PartialEq, Eq, Clone)]
-struct Consume;
 
 fn startup(
     mut commands: Commands,

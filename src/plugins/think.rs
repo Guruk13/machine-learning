@@ -18,6 +18,7 @@ use bevy_egui::{egui, EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 use std::cell::Cell;
 
 use crate::ml::multiagent::AgentManager;
+use crate::{Consume, Infer};
 impl Plugin for BrainPlugin {
     fn build(&self, app: &mut App) {
         app.configure_sets(
@@ -52,137 +53,114 @@ impl Plugin for BrainPlugin {
 
         app.add_plugins(EguiPlugin::default())
             .add_systems(EguiPrimaryContextPass, hyper_ui);
+        app.add_systems(Infer, infer_system);
+        //  .add_systems(Consume, consume_system);
     }
 }
-
-pub async fn infer_actions(world: &mut World) {
-    //system condition
-    if !matches!(
-        world.resource::<GamemodeRessource>().0,
-        GameMode::Train { .. } | GameMode::Demo { .. }
-    ) {
-        return;
-    }
-    let mut pipe_tops = world.query_filtered::<(&GlobalTransform, &Aabb), With<PipeTop>>();
-    let mut pipe_bottoms = world.query_filtered::<(&GlobalTransform, &Aabb), With<PipeBottom>>();
-
-    let mut birds = world.query_filtered::<(
-        Entity,
-        &Bird,
-        &Transform,
-        &Velocity,
-        &Aabb,
-        &IndividualScore,
-    ), Changed<Transform>>();
-
-    let all_birds: Vec<_> = birds
-        .iter(world)
-        .map(|(entity, bird, transform, vel, aabb, _score)| {
-            (
-                entity,
-                bird.uid,
-                transform.translation,
-                vel.0,
-                aabb.half_extents,
-            )
-        })
-        .collect();
-
-    if birds.iter(world).next().is_none() {
-        return;
-    };
-
-    //fn resource<'a, R>(&'a self) -> &'a R ressource lifetime inherited from world : decouple it
-    let Some(mut am) = world.remove_resource::<AMRessource>() else {
-        web_sys::console::error_1(&format!("am none").into());
-
-        return; // nothing was removed, nothing to restore
-    };
-
-    web_sys::console::error_1(&format!("am ownership").into());
-    for (entity, uid, translation, vel, half_extents) in all_birds {
-        let calculated_velocity = Vec2::new(PIPE_SPEED, vel).to_angle();
-        let bird_x = translation.x;
-        let bird_left_edge = bird_x + half_extents.x;
-        let bird_right_edge = bird_x - half_extents.x; // left edge for filter
-        let mut tops_ahead: Vec<_> = pipe_tops
-            .iter(world)
-            .filter(|(t, aabb)| t.translation().x + aabb.half_extents.x > bird_right_edge)
-            .collect();
-        tops_ahead.sort_by(|a, b| {
-            a.0.translation()
-                .x
-                .partial_cmp(&b.0.translation().x)
-                .unwrap()
-        });
-        let mut bots_ahead: Vec<_> = pipe_bottoms
-            .iter(world)
-            .filter(|(t, aabb)| t.translation().x + aabb.half_extents.x > bird_right_edge)
-            .collect();
-        bots_ahead.sort_by(|a, b| {
-            a.0.translation()
-                .x
-                .partial_cmp(&b.0.translation().x)
-                .unwrap()
-        });
-
-        let nearest_top = extract_pipe(
-            tops_ahead.first().map(|x| x),
-            PipeKind::PipeTop,
-            translation.y,
-            bird_left_edge,
-        );
-        let nearest_bot = extract_pipe(
-            bots_ahead.first().map(|x| x),
-            PipeKind::PipeBottom,
-            translation.y,
-            bird_left_edge,
-        );
-
-        let state = GameStateFeatures {
-            bird_speed: calculated_velocity,
-            next_pipe_top_y: nearest_top.edge_y,
-            next_pipe_bottom_y: nearest_bot.edge_y,
-            remaining_bot_x: nearest_bot.remaining_x,
-            remaining_top_x: nearest_top.remaining_x,
-        };
-        //get an agent , sync it with Bird's pov
-
-        let mut reward: f32 = 0.0;
-
-        let in_zone = {
-            let lo = if nearest_bot.exists {
-                state.next_pipe_bottom_y
-            } else {
-                -CANVAS_SIZE.y / 2.0 * 0.25
-            };
-            let hi = if nearest_top.exists {
-                state.next_pipe_top_y
-            } else {
-                CANVAS_SIZE.y / 2.0 * 0.25
-            };
-            (lo..=hi).contains(&translation.y)
+fn infer_system(
+    mode: Res<GamemodeRessource>,
+    pipe_tops: Query<(&GlobalTransform, &Aabb), With<PipeTop>>,
+    pipe_bottoms: Query<(&GlobalTransform, &Aabb), With<PipeBottom>>,
+    birds: Query<(Entity, &Bird, &Transform, &Velocity, &Aabb), Changed<Transform>>,
+    mut am: ResMut<AMRessource>,
+    mut commands: Commands,
+) {
+    futures::executor::block_on(async {
+        if birds.is_empty() {
+            return;
         };
 
-        if in_zone {
-            reward += RewardPrizes::default().alive;
-        }
-        let agent = am.agent_manager.bind_agent(uid);
-        agent.set_state(state);
-        agent.infer_action().await;
-        let action = agent.pending_action.unwrap();
-        match action {
-            Action::DoNothing => {}
-            Action::Jump => {
-                web_sys::console::error_1(&format!("jumped ").into());
-                world.trigger(BirdJump(entity));
+        if birds.is_empty() {
+            return;
+        };
+
+        web_sys::console::error_1(&format!("blowaaw").into());
+        for (entity, bird, transform, vel, aabb) in birds.iter() {
+            let calculated_velocity = Vec2::new(PIPE_SPEED, vel.0).to_angle();
+            let bird_x = transform.translation.x;
+            let bird_left_edge = bird_x + aabb.half_extents.x;
+            let bird_right_edge = bird_x - aabb.half_extents.x; // left edge for filter
+            let mut tops_ahead: Vec<_> = pipe_tops
+                .iter()
+                .filter(|(t, aabb)| t.translation().x + aabb.half_extents.x > bird_right_edge)
+                .collect();
+            tops_ahead.sort_by(|a, b| {
+                a.0.translation()
+                    .x
+                    .partial_cmp(&b.0.translation().x)
+                    .unwrap()
+            });
+            let mut bots_ahead: Vec<_> = pipe_bottoms
+                .iter()
+                .filter(|(t, aabb)| t.translation().x + aabb.half_extents.x > bird_right_edge)
+                .collect();
+            bots_ahead.sort_by(|a, b| {
+                a.0.translation()
+                    .x
+                    .partial_cmp(&b.0.translation().x)
+                    .unwrap()
+            });
+
+            let nearest_top = extract_pipe(
+                tops_ahead.first().map(|x| x),
+                PipeKind::PipeTop,
+                transform.translation.y,
+                bird_left_edge,
+            );
+            let nearest_bot = extract_pipe(
+                bots_ahead.first().map(|x| x),
+                PipeKind::PipeBottom,
+                transform.translation.y,
+                bird_left_edge,
+            );
+
+            let state = GameStateFeatures {
+                bird_speed: calculated_velocity,
+                next_pipe_top_y: nearest_top.edge_y,
+                next_pipe_bottom_y: nearest_bot.edge_y,
+                remaining_bot_x: nearest_bot.remaining_x,
+                remaining_top_x: nearest_top.remaining_x,
+            };
+            //get an agent , sync it with Bird's pov
+
+            let mut reward: f32 = 0.0;
+
+            let in_zone = {
+                let lo = if nearest_bot.exists {
+                    state.next_pipe_bottom_y
+                } else {
+                    -CANVAS_SIZE.y / 2.0 * 0.25
+                };
+                let hi = if nearest_top.exists {
+                    state.next_pipe_top_y
+                } else {
+                    CANVAS_SIZE.y / 2.0 * 0.25
+                };
+                (lo..=hi).contains(&transform.translation.y)
+            };
+
+            if in_zone {
+                reward += RewardPrizes::default().alive;
             }
+            let agent = am.agent_manager.bind_agent(bird.uid);
+            agent.set_state(state);
+            agent.infer_action().await;
+            let action = agent.pending_action.unwrap();
+            match action {
+                Action::DoNothing => {}
+                Action::Jump => {
+                    web_sys::console::error_1(&format!("jumped ").into());
+                    commands.trigger(BirdJump(entity));
+                }
+            }
+            web_sys::console::error_1(&format!("reward").into());
+            commands.entity(entity).insert(LastUpdatedReward(reward));
         }
-        web_sys::console::error_1(&format!("reward").into());
-        world.entity_mut(entity).insert(LastUpdatedReward(reward));
-    }
-    world.insert_resource(am);
+
+        web_sys::console::error_1(&format!("smootho").into());
+    });
 }
+
 pub async fn action_consumption(world: &mut World) {
     let mut birds_ecs = world.query::<(
         Entity,
