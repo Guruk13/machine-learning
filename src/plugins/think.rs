@@ -144,15 +144,9 @@ fn infer_system(
             }
             let agent = am.agent_manager.bind_agent(bird.uid);
             agent.set_state(state);
-            agent.infer_action().await;
-            let action = agent.pending_action.unwrap();
-            match action {
-                Action::DoNothing => {}
-                Action::Jump => {
-                    web_sys::console::error_1(&format!("jumped ").into());
-                    commands.trigger(BirdJump(entity));
-                }
-            }
+
+            gloo_timers::future::TimeoutFuture::new(1).await;
+
             web_sys::console::error_1(&format!("reward").into());
             commands.entity(entity).insert(LastUpdatedReward(reward));
         }
